@@ -84,6 +84,10 @@ async def set_tray_link_held(printer_id: str, tray_id, spool_id, *,
         pins[key] = True
     if not pins:
         state.manual_links.pop(printer_id, None)
+    # Persist the pin before the link (two files, two atomic writes): a crash
+    # between them can then only leave a pin without its link -- harmless, a pin
+    # for a missing link does nothing -- never a link without its pin, which is
+    # the case auto-link would wrongly drop.
     if had != pins.get(key):
         await loop.run_in_executor(None, save_manual_links, state.manual_links)
     # A link made either way answers an open "which spool?" for this slot.

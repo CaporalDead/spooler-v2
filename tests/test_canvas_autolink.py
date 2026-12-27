@@ -278,6 +278,29 @@ async def test_unlinking_clears_the_manual_mark(env):
     assert state.manual_links == {}
 
 
+async def test_auto_link_keeps_a_hand_set_link_on_another_printer(env):
+    """A spool found in one printer's slot is unlinked from any other slot that
+    still holds it -- but never from a slot a person hand-linked: that stays for
+    a person to resolve rather than vanishing silently."""
+    state.tray_map["q"] = {"0": 5}            # spool 5 hand-linked to printer q
+    state.manual_links["q"] = {"0": True}
+    state.tray_map["p"] = {"0": 1}            # p has a stale link the record contradicts
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))   # gray PLA uniquely = spool 5
+    assert state.tray_map["p"] == {"0": 5}            # p picked spool 5 up
+    assert state.tray_map["q"] == {"0": 5}            # q's hand-set link kept
+    assert tray_links.is_manual_link("q", "0") is True
+
+
+async def test_auto_link_still_steals_a_spool_from_an_auto_link_on_another_printer(env):
+    """The dedup only spares hand-set links: an auto link to the same spool on
+    another printer is still released when the spool turns up here."""
+    state.tray_map["q"] = {"0": 5}            # spool 5 auto-linked to printer q (no pin)
+    state.tray_map["p"] = {"0": 1}
+    await canvas_autolink.on_status(_payload("p", GRAY_PLA))
+    assert state.tray_map["p"] == {"0": 5}
+    assert state.tray_map["q"] == {}                  # released from q
+
+
 async def test_a_scan_that_matches_one_spool_links_it(env):
     await canvas_autolink.on_status(_payload("p", None, None, None, RAINBOW))
     await canvas_autolink.on_status(_payload("p", None, None, None, GRAY_PLA))

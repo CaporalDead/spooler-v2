@@ -389,9 +389,10 @@ def save_tray_map(tray_map: dict) -> None:
 
 def load_manual_links() -> dict:
     try:
-        return json.loads(MANUAL_LINKS_FILE.read_text())
+        data = json.loads(MANUAL_LINKS_FILE.read_text())
     except (FileNotFoundError, json.JSONDecodeError):
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def save_manual_links(manual_links: dict) -> None:
