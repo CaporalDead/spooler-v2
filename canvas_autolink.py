@@ -39,7 +39,8 @@ import features
 import spoolman
 import state
 import tray_links
-from tray_links import broadcast_printer, set_tray_choices, set_tray_link_held, tray_link
+from tray_links import (broadcast_printer, is_manual_link, set_tray_choices,
+                        set_tray_link_held, tray_link)
 
 log = logging.getLogger(__name__)
 
@@ -197,6 +198,8 @@ def contradicted(pid: str, trays: dict, index: dict, pulled=frozenset()) -> dict
             continue
         if current in candidates(tray, index):
             continue
+        if tid not in pulled and is_manual_link(pid, tid):
+            continue   # a person set this link by hand: keep it unless the slot was emptied
         if tid in pulled or not still_fits(tray, index.get(current)):
             out[tid] = tray
     return out
@@ -374,6 +377,8 @@ async def _apply(pid: str, changed: dict, index: dict, pulled: set) -> None:
 async def _apply_held(pid: str, changed: dict, index: dict, pulled: set) -> None:
     plan, ask, clear = {}, {}, set()
     for tid, tray in changed.items():
+        if tid not in pulled and is_manual_link(pid, tid):
+            continue   # a person set this link by hand: auto-link leaves it untouched
         found = candidates(tray, index)
         current = tray_link(pid, tid)
         what = f"{tray.get('material')} {norm_color(tray.get('color'))}"
