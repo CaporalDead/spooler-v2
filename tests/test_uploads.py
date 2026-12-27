@@ -281,6 +281,24 @@ async def test_cc2_upload_uses_port_80_and_default_token_without_access_code(tmp
 
 
 @pytest.mark.asyncio
+async def test_cc2_upload_sends_whole_file_in_one_put(tmp_path, monkeypatch):
+    """CC2 firmware 02.02.00.03 rejects resumable multi-chunk uploads (it answers
+    HTTP 408 on a continuation chunk), so the driver must PUT the whole file in a
+    single request -- chunk_size equal to the file size."""
+    from printers.cc2 import CC2Connection
+    seen = {}
+
+    def fake(host, port, path, lp, name, token, **kw):
+        seen.update(kw)
+        return {"error_code": 0}
+    monkeypatch.setattr(uploads, "put_file_chunked", fake)
+    body = b"G1 X1 Y1\n" * 4096
+    f = tmp_path / "big.gcode"; f.write_bytes(body)
+    assert await CC2Connection("pid", "10.0.0.9", "CC2").upload_file(f, "big.gcode") is True
+    assert seen.get("chunk_size") == len(body)
+
+
+@pytest.mark.asyncio
 async def test_cc2_upload_start_reports_why_the_start_was_refused(tmp_path, monkeypatch):
     from printers.cc2 import CC2Connection
     monkeypatch.setattr(uploads, "put_file_chunked", lambda *a, **kw: {"error_code": 0})

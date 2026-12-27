@@ -819,8 +819,15 @@ class CC2Driver(PrinterDriver):
         token = self._token()
 
         def _send():
+            # One whole-file PUT, not 1 MB chunks. The Centauri Carbon 2's
+            # resumable-chunk upload is unreliable: it intermittently rejects a
+            # continuation chunk ("Start byte is not 0 for new upload" in the
+            # printer log) and then answers HTTP 408. A single PUT at offset 0 is
+            # accepted on every CC2 firmware. Trade-off: the file is read into
+            # memory; acceptable for G-code, and chunking buys nothing here since
+            # the firmware will not resume anyway.
             return put_file_chunked(self.ip, 80, "/upload", local_path, remote_name, token,
-                                    timeout=forward_timeout(size))
+                                    chunk_size=size, timeout=forward_timeout(size))
         try:
             async with self._read_lock:    # one transfer with the printer at a time
                 reply = await loop.run_in_executor(None, _send)
