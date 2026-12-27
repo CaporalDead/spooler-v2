@@ -45,6 +45,8 @@ class FakeHost:
         self.ui = UI()
         self.notify = Notify(notify_results if notify_results is not None else notify_result)
         self.drivers = Drivers()
+        self.channels = Channels()
+        self.cameras = Cameras()
         self._checks = dict(checks or {})
         self._handlers: dict[str, list] = {}
         self._closed = False
@@ -325,6 +327,37 @@ class Drivers:
         return factory
 
 
+class Channels:
+    """In-memory stand-in for `core.channels` (one channel provider)."""
+
+    def __init__(self):
+        self.send = None
+        self.shared: dict = {}
+
+    def register(self, send):
+        if not callable(send):
+            raise TypeError("channel send handler must be callable")
+        if self.send is not None:
+            raise ValueError("the channel send handler was already registered")
+        self.send = send
+        return send
+
+    def shared_settings(self) -> dict:
+        return copy.deepcopy(self.shared)
+
+
+class Cameras:
+    """In-memory stand-in for `core.cameras.picture`."""
+
+    def __init__(self):
+        self.pictures: dict[str, bytes | None] = {}
+        self.calls: list[str] = []
+
+    async def picture(self, printer_id: str) -> bytes | None:
+        self.calls.append(printer_id)
+        return self.pictures.get(printer_id)
+
+
 class Storage:
     """In-memory KV and a temporary files folder for `core.storage`."""
     def __init__(self):
@@ -370,6 +403,15 @@ class Tasks:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return task
+
+    async def to_thread(self, fn, *args, timeout: float = 5.0):
+        """Fake of `core.tasks.to_thread`: run blocking work off the loop."""
+        if not callable(fn):
+            raise TypeError("fn must be callable")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+            raise ValueError("timeout must be a positive number of seconds")
+        loop = asyncio.get_running_loop()
+        return await asyncio.wait_for(loop.run_in_executor(None, fn, *args), timeout)
 
     def cancel_all(self) -> None:
         for task in list(self._tasks):

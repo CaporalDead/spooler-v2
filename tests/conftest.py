@@ -5,6 +5,8 @@ Tests must never touch the real DATA_DIR, Spoolman, or the network. Every test
 gets its persistence files redirected into a fresh tmp_path automatically.
 """
 
+import logging
+
 import pytest
 
 import backup
@@ -231,3 +233,45 @@ def logs_to_stdout():
     logs.setup()
     yield
     logs.reset()
+
+
+CHANNEL_PLUGIN_IDS = (
+    "spooler.notify.ntfy", "spooler.notify.telegram",
+    "spooler.notify.discord", "spooler.notify.webhook",
+)
+
+
+@pytest.fixture
+def bundled_channel_host(tmp_path, monkeypatch):
+    """A real plugin host with temporary copies of the bundled channel plugins
+    enabled and installed as the process host (never touches the repo copy)."""
+    import asyncio
+    import shutil
+
+    from plugins import host as host_mod
+
+    bundled = tmp_path / "bundled-plugins"
+    shutil.copytree(host_mod.bundled_plugins_dir(), bundled)
+    user = tmp_path / "user-plugins"
+    user.mkdir()
+    h = host_mod.PluginHost(user, bundled_directory=bundled,
+                            long_timeout=1.0, short_timeout=1.0)
+    monkeypatch.setattr(host_mod, "host", h)
+    loop = asyncio.new_event_loop()
+    try:
+        for plugin_id in CHANNEL_PLUGIN_IDS:
+            loop.run_until_complete(h.enable(plugin_id))
+    finally:
+        loop.close()
+    yield h
+    log = logging.getLogger(__name__)
+    loop = asyncio.new_event_loop()
+    try:
+        for plugin_id in list(h.plugins):
+            try:
+                loop.run_until_complete(h.stop(plugin_id))
+            except Exception as e:
+                log.warning("could not stop test plugin %s: %s: %s",
+                            plugin_id, type(e).__name__, e)
+    finally:
+        loop.close()

@@ -77,6 +77,7 @@ BACKUP_FILES = [
     "notification_prefs.json",
     "notification_channels.json",
     "notification_plugins.json",  # plugin notification consent (#144 §8)
+    "channel-migration.json",     # one-time legacy notification channel import marker
     "vapid_keys.json",
     "auth.json",
     "api_tokens.json",
@@ -149,7 +150,9 @@ def _optional_present() -> list:
     return found
 
 
-_PLUGIN_ID_RE = re.compile(r"[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])")
+_PLUGIN_ID_RE = re.compile(
+    r"[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9_-]{0,30}[a-z0-9])?)*")
 
 
 def _plugin_data_name(name) -> bool:
@@ -160,7 +163,7 @@ def _plugin_data_name(name) -> bool:
     if len(parts) < 3 or parts[0] != "plugin-data" or not _PLUGIN_ID_RE.fullmatch(parts[1]):
         return False
     if len(parts) == 3:
-        return parts[2] in ("settings.json", "secrets.json", "storage.json")
+        return parts[2] in ("settings.json", "secrets.json", "storage.json", "channels.json")
     if parts[2] != "files" or len(parts) < 4:
         return False
     return all(part not in ("", ".", "..") for part in parts[3:])
@@ -202,12 +205,21 @@ def _plugin_files_total(plugin_id: str) -> int:
     return total
 
 # Fields inside specific files to redact when a backup is created without
-# secrets. Printer access codes are the only credential-shaped data in the
-# files above today (auth.json/vapid_keys.json are this instance's own
-# identity, not third-party integration credentials, so they're always
-# included in full -- see the module docstring in the project's roadmap notes
-# for the reasoning).
-_SECRET_FIELDS = {"printers.json": ("access_code",)}
+# secrets. Printer access codes, integration credentials and legacy per-user
+# notification channel secrets are never written in a backup that did not ask
+# for secrets. (auth.json/vapid_keys.json are this instance's own identity, not
+# third-party integration credentials, so they're always included in full.)
+_LEGACY_USER_SECRET_FIELDS = frozenset({
+    "ntfy.token", "telegram.token", "discord.webhook", "webhook.url",
+})
+_INTEGRATION_SECRET_FIELDS = (
+    "ntfy.token", "telegram.token", "discord.webhook", "webhook.url",
+    "mqtt.password", "spoolman.auth_pass", "spaghetti.token",
+)
+_SECRET_FIELDS = {
+    "printers.json": ("access_code",),
+    "integrations.json": _INTEGRATION_SECRET_FIELDS,
+}
 
 MANIFEST_NAME = "manifest.json"
 
@@ -219,12 +231,26 @@ def _sha256(data: bytes) -> str:
 
 
 def _redact(filename: str, raw: bytes) -> bytes:
-    fields = _SECRET_FIELDS.get(filename)
-    if not fields:
-        return raw
     try:
         data = json.loads(raw)
     except Exception:
+        return raw
+    if filename == "notification_channels.json":
+        def _blank_secrets(value) -> None:
+            if isinstance(value, dict):
+                for key, inner in value.items():
+                    if key in _LEGACY_USER_SECRET_FIELDS:
+                        value[key] = ""
+                    else:
+                        _blank_secrets(inner)
+            elif isinstance(value, list):
+                for inner in value:
+                    _blank_secrets(inner)
+
+        _blank_secrets(data)
+        return json.dumps(data, indent=2).encode()
+    fields = _SECRET_FIELDS.get(filename)
+    if not fields:
         return raw
     if isinstance(data, list):
         for entry in data:
@@ -232,6 +258,10 @@ def _redact(filename: str, raw: bytes) -> bytes:
                 for f in fields:
                     if f in entry:
                         entry[f] = ""
+    elif isinstance(data, dict):
+        for f in fields:
+            if f in data:
+                data[f] = ""
     return json.dumps(data, indent=2).encode()
 
 
@@ -469,7 +499,7 @@ def _spooler_json(name: str) -> bool:
     if name in BACKUP_FILES:
         return name.endswith(".json")
     return bool(_plugin_data_name(name)) and name.split("/")[2:3] in (
-        ["settings.json"], ["secrets.json"], ["storage.json"])
+        ["settings.json"], ["secrets.json"], ["storage.json"], ["channels.json"])
 
 
 def _validate_staged_json(staged: dict[str, Path]) -> None:
@@ -617,8 +647,8 @@ def restore_from_zip(zip_path: Path) -> dict:
                 # encrypted secrets.json but not instance.key. Leave no current
                 # key behind to decrypt them: every secret must be set again.
                 if (PLUGIN_INSTANCE_KEY not in names
-                        and any(_plugin_data_name(n) and n.endswith("/secrets.json")
-                                for n in names)):
+                        and any(_plugin_data_name(n) and n.split("/")[2:3] in (
+                            ["secrets.json"], ["channels.json"]) for n in names)):
                     key = DATA_DIR / PLUGIN_INSTANCE_KEY
                     if key.exists():
                         moved = rollback_dir / PLUGIN_INSTANCE_KEY
