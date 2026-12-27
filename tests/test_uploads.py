@@ -262,7 +262,6 @@ def test_put_file_chunked_raises_on_http_error(tmp_path, cc2_server):
         uploads.put_file_chunked("127.0.0.1", cc2_server, "/upload", f, "a.gcode", "123456")
 
 
-@pytest.mark.asyncio
 async def test_cc2_upload_uses_port_80_and_default_token_without_access_code(tmp_path, monkeypatch):
     from printers.cc2 import CC2Connection
     seen = {}
@@ -272,37 +271,53 @@ async def test_cc2_upload_uses_port_80_and_default_token_without_access_code(tmp
         return {"error_code": 0}
     monkeypatch.setattr(uploads, "put_file_chunked", fake)
     f = tmp_path / "a.gcode"; f.write_bytes(b"G28\n")
-    assert await CC2Connection("pid", "10.0.0.9", "CC2").upload_file(f, "a.gcode") is True
-    assert seen == {"host": "10.0.0.9", "port": 80, "path": "/upload", "name": "a.gcode", "token": "123456"}
+    assert await CC2Connection("pid", "192.0.2.9", "CC2").upload_file(f, "a.gcode") is True
+    assert seen == {"host": "192.0.2.9", "port": 80, "path": "/upload", "name": "a.gcode", "token": "123456"}
     seen.clear()
-    p = CC2Connection("pid", "10.0.0.9", "CC2", access_code="98765")
+    p = CC2Connection("pid", "192.0.2.9", "CC2", access_code="98765")
     await p.upload_file(f, "a.gcode")
     assert seen["token"] == "98765"
 
 
-@pytest.mark.asyncio
-async def test_cc2_upload_sends_whole_file_in_one_put(tmp_path, monkeypatch):
-    """CC2 firmware 02.02.00.03 rejects resumable multi-chunk uploads (it answers
-    HTTP 408 on a continuation chunk), so the driver must PUT the whole file in a
-    single request -- chunk_size equal to the file size."""
+def test_put_file_chunked_sends_whole_file_in_one_put(tmp_path, cc2_server):
+    """With chunk_size >= the file size, put_file_chunked sends exactly one PUT
+    carrying the whole file. CC2 firmware 02.02.00.03 rejects a continuation
+    chunk (HTTP 408), so the driver calls it this way -- this drives the real
+    function against the fake printer and pins that single-PUT contract."""
+    data = bytes(range(256)) * 40  # 10240 bytes
+    f = tmp_path / "big.gcode"; f.write_bytes(data)
+    uploads.put_file_chunked("127.0.0.1", cc2_server, "/upload", f, "big.gcode",
+                             "123456", chunk_size=len(data))
+    reqs = _CC2Printer.requests
+    n = len(data)
+    assert len(reqs) == 1
+    assert reqs[0]["headers"]["Content-Range"] == f"bytes 0-{n - 1}/{n}"
+    assert reqs[0]["body"] == data
+    assert reqs[0]["headers"]["X-File-MD5"] == uploads.file_md5(f)
+
+
+async def test_cc2_driver_requests_a_single_whole_file_put(tmp_path, monkeypatch):
+    """The driver pins put_file_chunked's contract: it passes chunk_size equal to
+    the file size (one PUT) and a positive timeout, both as keyword args. The
+    explicit signature makes a wrong driver call raise TypeError, not pass."""
     from printers.cc2 import CC2Connection
     seen = {}
 
-    def fake(host, port, path, lp, name, token, **kw):
-        seen.update(kw)
+    def fake(host, port, path, lp, name, token, *, chunk_size, timeout):
+        seen.update(chunk_size=chunk_size, timeout=timeout)
         return {"error_code": 0}
     monkeypatch.setattr(uploads, "put_file_chunked", fake)
     body = b"G1 X1 Y1\n" * 4096
     f = tmp_path / "big.gcode"; f.write_bytes(body)
-    assert await CC2Connection("pid", "10.0.0.9", "CC2").upload_file(f, "big.gcode") is True
-    assert seen.get("chunk_size") == len(body)
+    assert await CC2Connection("pid", "192.0.2.9", "CC2").upload_file(f, "big.gcode") is True
+    assert seen["chunk_size"] == len(body)
+    assert seen["timeout"] > 0
 
 
-@pytest.mark.asyncio
 async def test_cc2_upload_start_reports_why_the_start_was_refused(tmp_path, monkeypatch):
     from printers.cc2 import CC2Connection
     monkeypatch.setattr(uploads, "put_file_chunked", lambda *a, **kw: {"error_code": 0})
-    p = CC2Connection("pid", "10.0.0.9", "CC2")
+    p = CC2Connection("pid", "192.0.2.9", "CC2")
 
     async def refuse(name, print_opts=None):
         p.start_error = "Choose a Canvas slot for each filament in the Print dialog before starting."
